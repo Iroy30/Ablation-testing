@@ -1,0 +1,25 @@
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Local cuOpt checkout, worktrees, and run outputs
+cuopt/
+output/
+ablation_runs/
+pr_worktree/
+
+# Local benchmark handoffs / proprietary artifacts
+configs/openai_scheduling/
+handoff-pr8u6zm/
+handoff-pr8u6zm.tar.gz
+OpenAI Heuristic.pdf
+OpenAI Heuristic.txt
+
+# Editor / agent scratch
+.claude/
+.DS_Store

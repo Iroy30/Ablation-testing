@@ -1,0 +1,116 @@
+# Reusable cuOpt solver component map (Step 1b & Final Step)
+# Maps changed file paths and function signatures to solver areas, default-change
+# regions, logging patterns, and default code owners.
+solver: cuopt
+repo_url: https://github.com/NVIDIA/cuopt.git
+
+areas:
+  - id: root_heuristics
+    description: Root LNS, RINS/RENS, mutation, sub-MIP workers, and diving orchestration
+    paths:
+      - cpp/src/mip_heuristics/root_heuristics.hpp
+      - cpp/src/branch_and_bound/worker.hpp
+    functions:
+      - branch_and_bound_t::launch_root_heuristics
+      - branch_and_bound_t::mutation
+      - branch_and_bound_t::recursive_submip
+      - branch_and_bound_t::solve_submip
+    owner: "@cuopt-heuristics-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: branch_and_bound
+    description: Branch-and-bound core tree search, root LP bound plumbing, and root cut loop
+    paths:
+      - cpp/src/branch_and_bound/branch_and_bound.cpp
+      - cpp/src/branch_and_bound/branch_and_bound.hpp
+    functions:
+      - branch_and_bound_t::solve
+      - branch_and_bound_t::get_lower_bound
+      - branch_and_bound_t::set_root_lower_bound
+      - branch_and_bound_t::do_cut_pass
+    owner: "@cuopt-bnb-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: cuts
+    description: Cutting plane separation (Gomory, MIR, CG, knapsack, flow cover, clique, zero-half)
+    paths:
+      - cpp/src/cuts/
+    functions:
+      - cut_generation_t::generate_cuts
+      - cut_generation_t::generate_mir_cuts
+      - complemented_mixed_integer_rounding_cut_t::cut_generation_heuristic
+    owner: "@cuopt-cuts-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: presolve
+    description: Conflict graph, clique table, PaPILO/PSLP third-party presolve, and sub-MIP prefiltering
+    paths:
+      - cpp/src/presolve/
+    functions:
+      - find_implied_literal_cliques
+      - build_clique_table
+      - find_initial_cliques
+      - round_integer_row_sides
+      - build_reduced_mps_from_papilo
+      - third_party_presolve_t::apply_to_subproblem
+      - third_party_presolve_t::uncrush_primal_solution
+      - third_party_presolve_t::crush_primal_solution
+    owner: "@cuopt-presolve-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: pdlp
+    description: PDLP first-order LP solver, Lagrangian dual bounds, and root LP integration
+    paths:
+      - cpp/src/pdlp/
+      - cpp/src/mip_heuristics/diversity/diversity_manager.cu
+    functions:
+      - pdlp_solver_t::report_dual_bound
+      - pdlp_solver_t::reports_dual_bound
+      - diversity_manager_t::run_solver
+    owner: "@cuopt-pdlp-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: mip_heuristics
+    description: MIP primal heuristics, diversity manager, and solver dispatch
+    paths:
+      - cpp/src/mip_heuristics/
+    functions:
+      - mip_solver_t::run_solver
+    owner: "@cuopt-mip-heuristics-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: defaults
+    kind: defaults
+    description: Solver parameter registrations, default values, and thread/lane constants
+    paths:
+      - cpp/src/math_optimization/solver_settings.cu
+      - cpp/src/mip_heuristics/mip_constants.hpp
+      - cpp/include/cuopt/mathematical_optimization/
+    owner: "@cuopt-settings-owner"
+    team: "@nvidia/cuopt-solver-codeowners"
+
+  - id: driver_config
+    kind: config
+    description: Python driver solver settings and model reformulations (solve.py)
+    paths:
+      - solve.py
+    owner: "@cuopt-infra-owner"
+    team: "@nvidia/cuopt-infra-codeowners"
+
+logging_patterns:
+  - "settings.log.printf"
+  - "settings_.log.printf"
+  - "settings.log.debug"
+  - "CUOPT_LOG_"
+  - "diag_print"
+  - "diag_"
+  - "d_gom_"
+  - "d_knap_"
+  - "d_flow_"
+  - "d_mir_"
+  - "d_ib_"
+  - "d_prep_"
+  - "d_cl_"
+  - "d_zh_"
+  - "added_by_type"
+  - "pivot_pump_time"
