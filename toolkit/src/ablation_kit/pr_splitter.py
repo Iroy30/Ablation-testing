@@ -63,8 +63,9 @@ def audit_patch_diff(diff_text: str, components: list[Component]) -> list[dict[s
             })
 
     # 2. Detect default-value mismatch between .cu/.cpp and .hpp/.h (e.g., solver_settings.cu vs solver_settings.hpp)
-    # Match assignments like `cut_passes = 4;` or `int cut_passes{4};`
+    # Match assignments (`cut_passes = 4;`, `int cut_passes{4};`) AND cuOpt settings table entries (`&mip_settings.max_cut_passes, ..., 4}`)
     assign_re = re.compile(r"\b([a-zA-Z_]\w{3,})\s*(?:=|\{)\s*([-+]?\d+(?:\.\d+)?|true|false)\b")
+    table_re = re.compile(r"&(?:mip|pdlp)_settings\.([a-zA-Z_]\w{3,})\b")
     impl_assigns: dict[str, set[str]] = defaultdict(set)
     hdr_assigns: dict[str, set[str]] = defaultdict(set)
     by_file_added: dict[str, list[str]] = defaultdict(list)
@@ -74,8 +75,8 @@ def audit_patch_diff(diff_text: str, components: list[Component]) -> list[dict[s
             continue
         by_file_added[cl.file_path].append(cl.content)
         if "settings" in cl.file_path.lower():
-            for m in assign_re.finditer(cl.content):
-                sym = m.group(1)
+            syms = [m.group(1) for m in assign_re.finditer(cl.content)] + [m.group(1) for m in table_re.finditer(cl.content)]
+            for sym in syms:
                 if cl.file_path.endswith((".cu", ".cpp", ".cc")):
                     impl_assigns[sym].add(cl.file_path)
                 elif cl.file_path.endswith((".hpp", ".h", ".cuh")):

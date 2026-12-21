@@ -332,6 +332,9 @@ def write_final_ablation_report(
 
 
 def _verdict_for_arm(arm: str, row: dict[str, Any], base_std: float, comp: Component | None = None) -> str:
+    mean_g = row.get("mean_gap_pct")
+    if row.get("n_instances", 0) == 0 or mean_g is None or (isinstance(mean_g, float) and mean_g != mean_g):
+        return "FAILED" if row.get("failed_runs", 0) > 0 else "NO_DATA"
     if arm in ("base", "all", "all_general"):
         return "BASELINE" if arm == "base" else "REFERENCE"
     if comp and comp.triage_status == "filter_rejected":
@@ -442,6 +445,13 @@ def generate_live_report(
         f"- **Winning components (`MERGE`):** {', '.join(f'`{c}`' for c in sorted(winning_ids)) or 'None'}",
         "- **Isolated winning diff:** `handoff/winning_components.diff`", "",
     ]
+    bad_arms = [a for a in ordered if verdicts[a] in ("FAILED", "NO_DATA")]
+    if bad_arms:
+        tot_fail = sum(int(s2[a].get("failed_runs", 0)) for a in bad_arms)
+        lines.extend([
+            f"> **WARNING:** `{len(bad_arms)}/{len(ordered)}` arm(s) produced no scorable objectives (`failed_runs={tot_fail}`). "
+            "Inspect `results/raw/<arm>/.../solver.log` (check CLI flags or increase `--time-limit` past presolve).", "",
+        ])
     if ordered:
         lines.extend([
             "## Ranked Leaderboard (Stage 2)", "",

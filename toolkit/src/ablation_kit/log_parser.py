@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,10 @@ from ablation_kit.models import RunRecord
 RE_EXPLORED = re.compile(
     r"Explored\s+(\d+)\s+nodes\s+\((\d+)\s+simplex iterations\)\s+in\s+([0-9.]+)s"
 )
+_NUM_OR_INF = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|inf|nan)"
 RE_BEST = re.compile(
-    r"Best objective\s+([+-]?[0-9.eE+-]+),\s+best bound\s+([+-]?[0-9.eE+-]+),\s+gap\s+([0-9.]+)%"
+    rf"Best objective\s+({_NUM_OR_INF}),\s+best bound\s+({_NUM_OR_INF}),\s+gap\s+({_NUM_OR_INF})%",
+    re.IGNORECASE,
 )
 RE_CUTPASS = re.compile(
     r"CutPass\s+(\d+):.*added\s+(\d+)\s+\(([^)]+)\).*obj\s+([+-]?[0-9.eE+-]+)"
@@ -71,6 +74,7 @@ def parse_solver_log(log_path: Path) -> dict[str, Any]:
 
     last_source: str | None = None
     first_feas_time: float | None = None
+    last_logged_obj: float | None = None
 
     for raw in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
@@ -80,6 +84,12 @@ def parse_solver_log(log_path: Path) -> dict[str, Any]:
         m = RE_EARLY_CPUFJ.match(line)
         if m:
             diag["early_cpufj_incumbents"] += 1
+            try:
+                val = float(m.group(1))
+                if math.isfinite(val):
+                    last_logged_obj = val
+            except ValueError:
+                pass
             t = float(m.group(2))
             if first_feas_time is None:
                 first_feas_time = t
@@ -90,6 +100,12 @@ def parse_solver_log(log_path: Path) -> dict[str, Any]:
         if m:
             code = m.group(1)
             src = SOURCE_LABELS.get(code, code)
+            try:
+                val = float(m.group(2))
+                if math.isfinite(val):
+                    last_logged_obj = val
+            except ValueError:
+                pass
             t = float(m.group(5))
             if first_feas_time is None:
                 first_feas_time = t
@@ -143,11 +159,17 @@ def parse_solver_log(log_path: Path) -> dict[str, Any]:
 
         m = RE_BEST.search(line)
         if m:
-            diag["logged_best_objective"] = float(m.group(1))
-            diag["logged_best_bound"] = float(m.group(2))
-            diag["logged_gap_pct"] = float(m.group(3))
+            obj_v, bnd_v, gap_v = float(m.group(1)), float(m.group(2)), float(m.group(3))
+            if math.isfinite(obj_v):
+                diag["logged_best_objective"] = obj_v
+            if math.isfinite(bnd_v):
+                diag["logged_best_bound"] = bnd_v
+            if math.isfinite(gap_v):
+                diag["logged_gap_pct"] = gap_v
             continue
 
+    if diag["logged_best_objective"] is None and last_logged_obj is not None:
+        diag["logged_best_objective"] = last_logged_obj
     diag["final_incumbent_source"] = last_source
     diag["time_to_first_feasible_log"] = first_feas_time
     return diag

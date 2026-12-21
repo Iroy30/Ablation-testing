@@ -14,7 +14,7 @@ Only runs when `run_spec.yaml` has `mode == live`.
 Creates a clean worktree at `base_commit` (never touching the user's active checkout), installs `ablation_toggles.hpp`, and applies `code/patch.diff`:
 
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli build \
+$ABLA_CMD build \
   --run-spec <work_dir>/run_spec.yaml --prepare
 ```
 
@@ -26,7 +26,7 @@ PYTHONPATH=toolkit/src python3 -m ablation_kit.cli build \
 Invokes `LIBCUOPT_BUILD_DIR=... ./build.sh libcuopt --skip-routing-build --skip-grpc-build --skip-tests-build` (or custom `--build-cmd`), and saves `cuopt_cli` + safe `LD_LIBRARY_PATH` (`_deps/rmm-build` before conda `lib`) into `run_spec.yaml`:
 
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli build \
+$ABLA_CMD build \
   --run-spec <work_dir>/run_spec.yaml --compile [--build-dir <dir>] [--build-cmd "..."]
 ```
 
@@ -34,7 +34,7 @@ PYTHONPATH=toolkit/src python3 -m ablation_kit.cli build \
 Verifies deterministic `ALL_OFF` repeatability, `ALL_ON` exit/divergence, and zero crashes; writes `gate_b_report.json`:
 
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli smoke \
+$ABLA_CMD smoke \
   --run-spec <work_dir>/run_spec.yaml --instance <fast_smoke.mps>
 ```
 

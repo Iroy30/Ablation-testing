@@ -24,9 +24,9 @@ Gather and validate **all** required information up front so the agent can execu
 Run `doctor` and `init` to probe the environment, verify the base commit without mutating the user's working tree, classify touched layers (`cpp_cuda`, `python`, `server`), and write an initial `run_spec.yaml`:
 
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli doctor [--cuopt-repo <path>]
+$ABLA_CMD doctor [--cuopt-repo <path>]
 
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli init \
+$ABLA_CMD init \
   <--patch FILE | --pr PR | --git-range RANGE | --working-tree | --handoff PATH> \
   --output-dir <work_dir> \
   [--cuopt-repo <path>] [--base-commit <sha>] \

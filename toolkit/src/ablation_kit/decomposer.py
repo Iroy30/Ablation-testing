@@ -30,15 +30,17 @@ def load_component_map(path: Path) -> dict[str, Any]:
 
 def match_area(file_path: str, function_context: str, component_map: dict[str, Any]) -> dict[str, Any]:
     ctx = f"{file_path} {function_context}".lower()
+    fp_low = file_path.lower()
     best, best_score = None, -1
     for area in component_map.get("areas", []):
         score = 0
-        for pat in area.get("file_patterns", []):
-            if pat.lower() in file_path.lower():
+        for pat in list(area.get("paths", [])) + list(area.get("file_patterns", [])):
+            p = pat.lower()
+            if fp_low == p or fp_low.startswith(p) or p in fp_low:
                 score += 10
-        for kw in area.get("keywords", []):
+        for kw in list(area.get("functions", [])) + list(area.get("keywords", [])):
             if kw.lower() in ctx:
-                score += 2
+                score += 3
         if score > best_score:
             best, best_score = area, score
     return best if (best and best_score > 0) else {"id": "other", "name": "Other / Unmapped", "owner": None}
@@ -264,6 +266,25 @@ def _clean_slug(raw: str) -> str:
     return slug[:48] or "component"
 
 
+def _short_fn_name(func_ctx: str, fallback: str) -> str:
+    """Extract a clean symbol name from a C++/Python hunk context header."""
+    s = (func_ctx or "").strip()
+    if not s:
+        return _clean_slug(fallback)
+    # Strip template parameter lists `<...>` and argument lists `(...)`
+    no_args = s.split("(", 1)[0]
+    no_tpl = re.sub(r"<[^>]*>", "", no_args)
+    if "::" in no_tpl:
+        tail = no_tpl.rsplit("::", 1)[-1].strip()
+        if tail:
+            return _clean_slug(tail)
+    m = re.search(r"\b(?:struct|class|def|namespace)\s+([A-Za-z_]\w*)", no_tpl)
+    if m:
+        return _clean_slug(m.group(1))
+    toks = re.findall(r"[A-Za-z_]\w*", no_tpl)
+    return _clean_slug(toks[-1] if toks else fallback)
+
+
 def decompose_auto(
     patch_path: Path,
     component_map: dict[str, Any],
@@ -289,7 +310,7 @@ def decompose_auto(
             fn_key = "defaults"
         else:
             kind = "algorithmic"
-            fn_key = _clean_slug(l.function_context or Path(l.file_path).stem)
+            fn_key = _short_fn_name(l.function_context, Path(l.file_path).stem)
         key = (l.file_path, fn_key, kind)
         buckets[key].append(l)
         if is_new:

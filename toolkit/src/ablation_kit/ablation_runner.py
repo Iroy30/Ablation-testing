@@ -477,7 +477,10 @@ def _score_arm_records(
     """Compute per-instance primal gap % (vs reference_objective if present, else vs base)."""
     by_inst: dict[str, list[float]] = defaultdict(list)
     sources: dict[str, int] = defaultdict(int)
+    failed_runs = 0
     for r in records:
+        if r.status == "Failed" or (r.diagnostics and r.diagnostics.get("returncode", 0) != 0):
+            failed_runs += 1
         if r.incumbent_source:
             sources[r.incumbent_source] += 1
         if r.objective is None or not math.isfinite(r.objective):
@@ -494,6 +497,7 @@ def _score_arm_records(
     return {
         "n_instances": len(inst_means),
         "n_runs": len(records),
+        "failed_runs": failed_runs,
         "mean_gap_pct": float(np.mean(vals)) if vals else float("nan"),
         "median_gap_pct": float(np.median(vals)) if vals else float("nan"),
         "max_gap_pct": float(np.max(vals)) if vals else float("nan"),
@@ -572,7 +576,7 @@ def run_live_two_stage(
         for a, s in summaries.items():
             deltas = [base_s["inst_means"][i] - s["inst_means"][i] for i in sorted(set(base_s["inst_means"]) & set(s["inst_means"]))]
             gain, ci_lo, ci_hi = paired_bootstrap_ci(deltas) if deltas else (0.0, 0.0, 0.0)
-            wtl = win_tie_loss(base_s["inst_means"], s["inst_means"], tol=1e-4, direction="minimize")
+            wtl = win_tie_loss(s["inst_means"], base_s["inst_means"], tol=1e-4, direction="minimize")
             s.update({
                 "gain_vs_base_pts": round(gain, 4),
                 "ci95_pts": [round(ci_lo, 4), round(ci_hi, 4)],

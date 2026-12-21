@@ -241,7 +241,11 @@ def infer_base_commit(patch_text: str, cuopt_repo: Path | None, explicit_base: s
         if ok:
             return {"resolved": True, "commit": detail, "ref": ref, "tried": tried, "error": None}
         tried.append({"ref": ref, "error": detail})
-    msg = f"Patch failed `git apply --check` on '{explicit_base}'" if explicit_base else "Patch did not apply cleanly; provide --base-commit."
+    msg = (
+        f"Patch failed `git apply --check` on '{explicit_base}'"
+        if explicit_base
+        else "Patch did not apply cleanly; try `git fetch origin` if your cuopt clone is behind, or provide --base-commit / --cuopt-repo."
+    )
     return {"resolved": False, "commit": None, "ref": None, "tried": tried, "error": msg}
 
 

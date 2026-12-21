@@ -425,8 +425,11 @@ def run_gate_b_smoke(
         arms.append((ma["name"], {"CUOPT_ABL_ALL_OFF": "1", **ma.get("env", {})}))
 
     results: dict[str, dict[str, Any]] = {}
+    num_threads = spec.get("run_config", {}).get("threads_per_gpu")
     for arm_name, extra_env in arms:
         cmd = [str(cli), str(instance_path.resolve()), "--time-limit", str(time_limit), "--mip-determinism-mode", "1"]
+        if num_threads:
+            cmd += ["--num-cpu-threads", str(int(num_threads))]
         if work_limit is not None:
             cmd += ["--work-limit", str(work_limit)]
         env = {**os.environ, "LD_LIBRARY_PATH": ld_path, "CUDA_VISIBLE_DEVICES": str(gpu), **extra_env}
@@ -437,7 +440,7 @@ def run_gate_b_smoke(
         m_status = re.search(r"Status:\s*(\S+)", proc.stdout)
         results[arm_name] = {
             "returncode": proc.returncode,
-            "status": m_status.group(1) if m_status else None,
+            "status": m_status.group(1) if m_status else ("FeasibleFound" if parsed.get("logged_best_objective") is not None else None),
             "objective": parsed.get("logged_best_objective"),
             "dual_bound": parsed.get("logged_best_bound"),
             "log": str(log_file),
@@ -445,12 +448,16 @@ def run_gate_b_smoke(
 
     b1, b2, a1 = results["base_1"], results["base_2"], results["all_on"]
     all_rc_zero = all(r["returncode"] == 0 for r in results.values())
-    deterministic_base = b1["objective"] == b2["objective"] and b1["status"] == b2["status"]
+    has_signal = (b1["objective"] is not None) or (b1["dual_bound"] is not None)
+    deterministic_base = has_signal and b1["objective"] == b2["objective"] and b1["status"] == b2["status"]
+    warning = None if has_signal else "No objective or bound produced within smoke time_limit (presolve may have consumed the budget — increase --time-limit)."
     report = {
         "passed": all_rc_zero and deterministic_base,
         "all_rc_zero": all_rc_zero,
+        "has_signal": has_signal,
         "deterministic_base": deterministic_base,
-        "all_on_differs_from_base": (a1["objective"] != b1["objective"]) or (a1["dual_bound"] != b1["dual_bound"]),
+        "warning": warning,
+        "all_on_differs_from_base": has_signal and ((a1["objective"] != b1["objective"]) or (a1["dual_bound"] != b1["dual_bound"])),
         "gpu_id": gpu,
         "instance": str(instance_path.resolve()),
         "arms": results,

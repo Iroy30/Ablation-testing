@@ -12,7 +12,7 @@ Partition `code/patch.diff` into **100% disjoint atomic components**, check upst
 
 ### 1. Run Starter Decomposition & Upstream Check
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli decompose \
+$ABLA_CMD decompose \
   --patch <work_dir>/ablation-input/code/patch.diff \
   --output-dir <work_dir>/step2_auto \
   --solver-config <work_dir>/ablation-input/code/solver_config.yaml \

@@ -10,7 +10,7 @@ Run controlled ablation and control checks on the Gate-B-verified single toggle 
 
 ## Command
 ```bash
-PYTHONPATH=toolkit/src python3 -m ablation_kit.cli execute \
+$ABLA_CMD execute \
   --run-spec <work_dir>/run_spec.yaml \
   [--stage1-instances 5] [--top-k 3] \
   [--no-stage1] [--stage1-only]

@@ -900,6 +900,7 @@ class TestStep4LiveExecution(unittest.TestCase):
             self.assertEqual(res["scoring_mode"], "gap_vs_base")
             self.assertIn("all_general", fb.arms_run)
             self.assertAlmostEqual(res["stage2_summary"]["c1"]["gain_vs_base_pts"], 10.0, places=3)
+            self.assertEqual(res["stage2_summary"]["c1"]["wins_ties_losses"], (4, 0, 0))
 
 
 class TestStep5ReportAndHandoff(unittest.TestCase):
@@ -1066,6 +1067,64 @@ class TestTask2PRSplitterAndBugAudit(unittest.TestCase):
 
             # Main repo working tree must remain completely untouched
             self.assertEqual(git("status", "--porcelain").stdout.strip(), "")
+
+
+class TestSmokeRegressionFixes(unittest.TestCase):
+    def test_log_parser_handles_inf_bound_and_cpufj_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "solver.log"
+            log.write_text(
+                "New solution from early primal heuristics (CPUFJ). Objective +5.504195e+08. Time 57.372\n"
+                "Time limit reached after presolve\n"
+                "Best objective 5.504195e+08, best bound -inf, gap inf%.\n",
+                encoding="utf-8",
+            )
+            diag = parse_solver_log(log)
+            self.assertAlmostEqual(diag["logged_best_objective"], 5.504195e8, places=1)
+            self.assertIsNone(diag["logged_best_bound"])
+            self.assertIsNone(diag["logged_gap_pct"])
+            self.assertEqual(diag["final_incumbent_source"], "cpufj")
+
+    def test_gate_b_fails_when_no_objective_or_bound_produced(self) -> None:
+        from ablation_kit.toggle_builder import run_gate_b_smoke
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_cli = t / "cuopt_cli"
+            mock_cli.write_text("#!/usr/bin/env bash\necho 'Time limit reached before main solve'\n", encoding="utf-8")
+            mock_cli.chmod(0o755)
+            inst = t / "p.mps"
+            inst.write_text("NAME p\nENDATA\n", encoding="utf-8")
+            spec_p = t / "run_spec.yaml"
+            spec_p.write_text(yaml.safe_dump({"build": {}, "run_config": {"gpus": [0], "threads_per_gpu": 8}}), encoding="utf-8")
+            rep = run_gate_b_smoke(spec_p, inst, cuopt_cli=mock_cli, time_limit=5)
+            self.assertFalse(rep["passed"])
+            self.assertFalse(rep["has_signal"])
+            self.assertIsNotNone(rep["warning"])
+
+    def test_no_data_verdict_and_cuopt_settings_table_mismatch_and_area_match(self) -> None:
+        from ablation_kit.decomposer import _short_fn_name, match_area
+        from ablation_kit.pr_splitter import audit_patch_diff
+        from ablation_kit.review import _verdict_for_arm
+
+        # NaN / 0-instance arm must be NO_DATA or FAILED, never BUG
+        self.assertEqual(_verdict_for_arm("graph_lns", {"n_instances": 0, "mean_gap_pct": float("nan"), "failed_runs": 2}, 0.0), "FAILED")
+        self.assertEqual(_verdict_for_arm("graph_lns", {"n_instances": 0, "mean_gap_pct": float("nan"), "failed_runs": 0}, 0.0), "NO_DATA")
+
+        # Clean C++ method extraction & component_map area matching via `paths`
+        self.assertEqual(_short_fn_name("void branch_and_bound_t<i_t, f_t>::mutation(diving_t& d)", "fallback"), "mutation")
+        cmap = load_component_map(COMPONENT_MAP)
+        self.assertEqual(match_area("cpp/src/cuts/cuts.cpp", "generate_cuts", cmap)["id"], "cuts")
+
+        # cuOpt settings table entry mismatch (`&mip_settings.max_cut_passes`)
+        diff = (
+            "diff --git a/cpp/src/math_optimization/solver_settings.cu b/cpp/src/math_optimization/solver_settings.cu\n"
+            "--- a/cpp/src/math_optimization/solver_settings.cu\n+++ b/cpp/src/math_optimization/solver_settings.cu\n"
+            "@@ -1 +1 @@\n-{CUOPT_MIP_CUT_PASSES, &mip_settings.max_cut_passes, -1, 100, 10},\n"
+            "+{CUOPT_MIP_CUT_PASSES, &mip_settings.max_cut_passes, -1, 100, 4},\n"
+        )
+        findings = audit_patch_diff(diff, [])
+        self.assertTrue(any(f["kind"] == "default_mismatch_bug" and "max_cut_passes" in f["message"] for f in findings))
 
 
 if __name__ == "__main__":
