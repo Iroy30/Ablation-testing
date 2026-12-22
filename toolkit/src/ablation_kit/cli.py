@@ -252,6 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exe.add_argument("--top-k", type=int, default=3)
     p_exe.add_argument("--no-stage1", action="store_true")
     p_exe.add_argument("--stage1-only", action="store_true")
+    p_exe.add_argument("--strategy", choices=["hybrid", "add_one", "drop_one"], default="hybrid", help="Screening strategy: hybrid (add-one + LOO synergy), add_one, or drop_one")
     p_exe.add_argument("--allow-shared-gpu", action="store_true")
 
     p_rep = sub.add_parser("report", help="Step 5: Generate SUMMARY.md, plots, owners, and winning_components.diff")
@@ -366,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             top_k=args.top_k,
             no_stage1=args.no_stage1,
             stage1_only=args.stage1_only,
+            strategy=args.strategy,
             controls=ctrls,
         )
         print(json.dumps(res, indent=2))

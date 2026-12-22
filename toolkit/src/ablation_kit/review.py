@@ -383,6 +383,7 @@ def generate_live_report(
 
     _j = lambda p, default: json.loads(p.read_text(encoding="utf-8")) if p.exists() else default
     s2, s1 = _j(res_dir / "stage2_summary.json", {}), _j(res_dir / "stage1_summary.json", {})
+    s1b = _j(res_dir / "stage1b_loo_summary.json", {})
     ctrls, meta = _j(res_dir / "controls_summary.json", []), _j(res_dir / "execution_meta.json", {})
     arm_comps: dict[str, list[str]] = meta.get("arm_components", {})
 
@@ -501,8 +502,12 @@ def generate_live_report(
             )
         lines.append("")
     if s1:
+        s1_order = sorted(s1, key=lambda x: float(s1[x]["mean_gap_pct"]) if (isinstance(s1[x].get("mean_gap_pct"), (int, float)) and s1[x]["mean_gap_pct"] == s1[x]["mean_gap_pct"]) else float("inf"))
         lines.extend(["## Stage 1 Screen Summary", "", "| Arm | Mean (%) | Gain vs Base (pp) |", "|---|---:|---:|"] +
-                     [f"| `{a}` | {s1[a]['mean_gap_pct']:.2f} | {s1[a].get('gain_vs_base_pts', 0.0):+.2f} |" for a in sorted(s1, key=lambda x: s1[x].get("mean_gap_pct", float("inf")))] + [""])
+                     [f"| `{a}` | {s1[a]['mean_gap_pct']:.2f} | {s1[a].get('gain_vs_base_pts', 0.0):+.2f} |" for a in s1_order] + [""])
+    if s1b:
+        lines.extend(["## Stage 1b Synergy Screen (Leave-One-Out)", "", "| Dropped Component | LOO Mean (%) | Loss When Dropped (pp) |", "|---|---:|---:|"] +
+                     [f"| `{s1b[a].get('dropped_component', a)}` | {s1b[a]['mean_gap_pct']:.2f} | {s1b[a].get('loo_loss_pts', 0.0):+.2f} |" for a in sorted(s1b, key=lambda x: float(s1b[x].get("loo_loss_pts", 0.0)), reverse=True)] + [""])
     if ctrls:
         lines.extend(["## Controls (Default Settings Mode)", "", "| Arm | Instance | Status | Objective | Time (s) |", "|---|---|---|---:|---:|"])
         for r in ctrls:

@@ -1126,6 +1126,57 @@ class TestSmokeRegressionFixes(unittest.TestCase):
         findings = audit_patch_diff(diff, [])
         self.assertTrue(any(f["kind"] == "default_mismatch_bug" and "max_cut_passes" in f["message"] for f in findings))
 
+    def test_hybrid_and_drop_one_synergy_discovery(self) -> None:
+        from ablation_kit.ablation_runner import run_live_two_stage
+        from ablation_kit.backends import ExecutionBackend
+        from ablation_kit.models import Component, RunRecord
+
+        class _SynergyBackend(ExecutionBackend):
+            def run_arm(self, arm_name, components, enabled_ids, instances, time_limit, repeats, settings_mode="claimed", mode_overrides=None, extra_env=None, split_map=None, instance_class="default"):
+                # c_main gives 75% of gain alone; c_syn looks noisy alone on base,
+                # but unlocks the final 25% when paired with c_main (and hurts when dropped from all!).
+                has_m, has_s, has_n = "c_main" in enabled_ids, "c_syn" in enabled_ids, "c_mid" in enabled_ids
+                if has_m and has_s:
+                    obj = 104.0
+                elif has_m:
+                    obj = 112.0
+                elif has_n:
+                    obj = 122.0
+                elif has_s:
+                    obj = 132.0  # looks worse than c_mid alone on base!
+                else:
+                    obj = 135.0  # base
+                return [
+                    RunRecord(arm=arm_name, instance=inst["name"], repeat=r, settings_mode=settings_mode, status="Optimal", objective=obj, reference_objective=100.0)
+                    for r in range(1, repeats + 1)
+                    for inst in instances
+                ]
+
+        comps = [
+            Component(id="c_main", block_number=1, title="Main anchor", group="g", layer="native", area="a", type="algorithmic", mechanism="", files=["a.cpp"], lines_added=10, lines_removed=0, toggle="CUOPT_ABL_C_MAIN", triage_status="include"),
+            Component(id="c_mid", block_number=2, title="Moderate solo", group="g", layer="native", area="a", type="algorithmic", mechanism="", files=["b.cpp"], lines_added=10, lines_removed=0, toggle="CUOPT_ABL_C_MID", triage_status="include"),
+            Component(id="c_syn", block_number=3, title="Synergy helper", group="g", layer="native", area="a", type="algorithmic", mechanism="", files=["c.cpp"], lines_added=10, lines_removed=0, toggle="CUOPT_ABL_C_SYN", triage_status="include"),
+            Component(id="c_noise1", block_number=4, title="Noise 1", group="g", layer="native", area="a", type="algorithmic", mechanism="", files=["d.cpp"], lines_added=10, lines_removed=0, toggle="CUOPT_ABL_C_NOISE1", triage_status="include"),
+            Component(id="c_noise2", block_number=5, title="Noise 2", group="g", layer="native", area="a", type="algorithmic", mechanism="", files=["e.cpp"], lines_added=10, lines_removed=0, toggle="CUOPT_ABL_C_NOISE2", triage_status="include"),
+        ]
+        insts = [{"name": f"inst-{i}", "path": f"/tmp/inst-{i}.mps", "reference_objective": 100.0} for i in range(10)]
+        backend = _SynergyBackend()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res_h = run_live_two_stage(comps, backend, insts, output_dir=Path(tmp) / "hybrid", time_limit=10, repeats=2, stage1_instances=5, top_k=2, strategy="hybrid")
+            self.assertTrue(res_h["used_stage1"])
+            self.assertEqual(res_h["strategy"], "hybrid")
+            # Stage 1b LOO must discover c_syn and auto-add c_main+c_syn to Stage 2
+            self.assertIn("c_syn", res_h["synergy_arms"])
+            self.assertIn("c_main+c_syn", res_h["stage2_summary"])
+            self.assertAlmostEqual(res_h["stage2_summary"]["c_main+c_syn"]["mean_gap_pct"], 4.0, places=2)
+            self.assertTrue((Path(tmp) / "hybrid/stage1b_loo_summary.json").exists())
+
+            # Pure drop_one must rank c_main & c_syn as top-2 directly from LOO
+            res_d = run_live_two_stage(comps, backend, insts, output_dir=Path(tmp) / "drop", time_limit=10, repeats=2, stage1_instances=5, top_k=2, strategy="drop_one")
+            self.assertEqual(set(res_d["selected_top"]), {"c_main", "c_syn"})
+            self.assertIn("c_main+c_syn", res_d["stage2_summary"])
+
 
 if __name__ == "__main__":
     unittest.main()
