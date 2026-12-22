@@ -12,7 +12,7 @@ Run controlled ablation and control checks on the Gate-B-verified single toggle 
 ```bash
 $ABLA_CMD execute \
   --run-spec <work_dir>/run_spec.yaml \
-  [--strategy hybrid|add_one|drop_one] \
+  [--strategy greedy|add_one|drop_one] [--max-rounds 3] \
   [--stage1-instances 5] [--top-k 3] \
   [--no-stage1] [--stage1-only]
 ```
@@ -26,8 +26,8 @@ $ABLA_CMD execute \
    - Automatically skips Stage 1 when `total_full_solves <= 120` (or `instances <= 5` / `arms <= 4` / `--no-stage1`).
    - Automatically includes an **`all_general`** arm (`all` minus `filter_rejected`) ONLY when rejected components exist.
    - Scores via `reference_objective` when provided, or directly vs **`base` (`ALL_OFF`)** when external references are omitted.
-   - **Hybrid strategy (default):** runs Stage 1a (`add_one` on `base`) to find standalone anchors, then automatically runs Stage 1b (`drop_one` Leave-One-Out from `all_general`/`all`) whenever `#1` recovers `< 90%` of the full patch's gain — discovering downstream synergies (like `guided_rins` on top of `graph_lns`) and auto-testing `top1 + synergy` in Stage 2.
-   - Promotes top-K distinct winners + top-2 / synergy combos to Stage 2 across all instances × repeats (or pauses after Stage 1 if `--stage1-only` is set).
+   - **Fawcett–Hoos greedy strategy (default):** runs Round 1 (`base + c`) to pick `#1`, then greedy forward rounds (`S + c` for remaining `c`, up to `--max-rounds 3`) to catch 2-way / 3-way synergies (like `graph_lns + guided_rins + default_thread_lanes`), auto-stopping once `S` recovers `≥ 95%` of `all_general`/`all` (or `≤ 1 pp` remaining / `≤ 0.5 pp` step gain).
+   - Promotes top-K distinct solo winners + every winning cumulative step on the greedy path to Stage 2 across all instances × repeats (or pauses after Stage 1 if `--stage1-only` is set).
 3. **Controls check:** runs `base`, `all`, and top combo in default settings mode on configured control instances and writes `results/controls_summary.json`.
 
 Proceed to Step 5 (`ablation-classify-and-review`) once `results/stage2_summary.json` is written.

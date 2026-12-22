@@ -252,7 +252,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_exe.add_argument("--top-k", type=int, default=3)
     p_exe.add_argument("--no-stage1", action="store_true")
     p_exe.add_argument("--stage1-only", action="store_true")
-    p_exe.add_argument("--strategy", choices=["hybrid", "add_one", "drop_one"], default="hybrid", help="Screening strategy: hybrid (add-one + LOO synergy), add_one, or drop_one")
+    p_exe.add_argument("--strategy", choices=["greedy", "add_one", "drop_one"], default="greedy", help="Screening strategy: greedy (Fawcett-Hoos forward rounds), add_one, or drop_one")
+    p_exe.add_argument("--max-rounds", type=int, default=3, help="Max greedy forward rounds (default 3, early-stops at >=95% recovery)")
     p_exe.add_argument("--allow-shared-gpu", action="store_true")
 
     p_rep = sub.add_parser("report", help="Step 5: Generate SUMMARY.md, plots, owners, and winning_components.diff")
@@ -368,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
             no_stage1=args.no_stage1,
             stage1_only=args.stage1_only,
             strategy=args.strategy,
+            max_rounds=args.max_rounds,
             controls=ctrls,
         )
         print(json.dumps(res, indent=2))

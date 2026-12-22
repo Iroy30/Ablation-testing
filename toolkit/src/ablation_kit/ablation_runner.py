@@ -509,6 +509,11 @@ def _score_arm_records(
     }
 
 
+def _safe_gap(summary: dict[str, Any], arm: str) -> float:
+    v = summary.get(arm, {}).get("mean_gap_pct", float("inf"))
+    return float(v) if (isinstance(v, (int, float)) and math.isfinite(v)) else float("inf")
+
+
 def run_live_two_stage(
     components: list[Component],
     backend: ExecutionBackend,
@@ -521,15 +526,18 @@ def run_live_two_stage(
     top_k: int = 3,
     no_stage1: bool = False,
     stage1_only: bool = False,
-    strategy: str = "hybrid",
+    strategy: str = "greedy",
+    max_rounds: int = 3,
     controls: list[dict[str, Any]] | None = None,
     control_time_limit: float = 120.0,
 ) -> dict[str, Any]:
-    """Step 4: Adaptive 2-stage live GPU ablation (Screen -> Optional LOO Synergy -> Stage 2 Confirm -> Controls)."""
+    """Step 4: Adaptive 2-stage live GPU ablation (Fawcett-Hoos greedy / add_one / drop_one -> Stage 2 Confirm)."""
     import json
 
-    if strategy not in ("hybrid", "add_one", "drop_one"):
-        raise ValueError(f"Unsupported ablation strategy '{strategy}' (expected hybrid|add_one|drop_one)")
+    if strategy == "hybrid":
+        strategy = "greedy"
+    if strategy not in ("greedy", "add_one", "drop_one"):
+        raise ValueError(f"Unsupported strategy '{strategy}' (expected greedy|add_one|drop_one)")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     native = [c for c in components if c.layer == "native"]
@@ -539,8 +547,8 @@ def run_live_two_stage(
     general_ids = {c.id for c in native if c.triage_status != "filter_rejected"}
     anchor_name = "all_general" if rejected else "all"
     anchor_ids = general_ids if rejected else all_ids
+    anchors = ["base", "all"] + (["all_general"] if rejected else [])
 
-    # Build arm specs: base, all, optional all_general (only if rejected exist), + included components/variants
     arm_specs: dict[str, dict[str, Any]] = {
         "base": {"enabled": set(), "modes": {}, "component": "base"},
         "all": {"enabled": set(all_ids), "modes": {}, "component": "all"},
@@ -550,35 +558,35 @@ def run_live_two_stage(
 
     comp_arms: dict[str, list[str]] = defaultdict(list)
     for c in included:
-        if c.variants:
-            for v in c.variants:
-                mode = v.get("mode", "default")
-                aname = f"{c.id}_{mode}"
-                arm_specs[aname] = {"enabled": {c.id}, "modes": {c.id: mode}, "component": c.id}
-                comp_arms[c.id].append(aname)
-        else:
-            arm_specs[c.id] = {"enabled": {c.id}, "modes": {}, "component": c.id}
-            comp_arms[c.id].append(c.id)
+        variants = c.variants or [{}]
+        for v in variants:
+            mode = v.get("mode")
+            aname = f"{c.id}_{mode}" if mode else c.id
+            arm_specs[aname] = {"enabled": {c.id}, "modes": ({c.id: mode} if mode else {}), "component": c.id}
+            comp_arms[c.id].append(aname)
 
     has_refs = any(i.get("reference_objective") is not None for i in instances)
-    total_full_solves = len(arm_specs) * len(instances) * repeats
-    use_stage1 = (not no_stage1) and total_full_solves > 120 and len(instances) > stage1_instances and len(arm_specs) > 4
+    use_stage1 = (
+        not no_stage1
+        and len(arm_specs) * len(instances) * repeats > 120
+        and len(instances) > stage1_instances
+        and len(arm_specs) > 4
+    )
 
-    def _run_suite(arm_names: list[str], inst_list: list[dict[str, Any]], reps: int, mode: str = "claimed", tl: float = time_limit, stage_label: str = "") -> dict[str, list[RunRecord]]:
+    def _run_suite(arm_names: list[str], inst_list: list[dict[str, Any]], reps: int, mode: str = "claimed", tl: float = time_limit, label: str = "") -> dict[str, list[RunRecord]]:
         recs: dict[str, list[RunRecord]] = {}
-        total_arms = len(arm_names)
         for idx, name in enumerate(arm_names, 1):
             sp = arm_specs[name]
-            if stage_label:
-                print(f"[{stage_label}] ({idx}/{total_arms}) running arm={name} ({len(inst_list)} inst x {reps} rep, tl={tl:.0f}s)...", file=sys.stderr, flush=True)
+            if label:
+                print(f"[{label}] ({idx}/{len(arm_names)}) running arm={name} ({len(inst_list)} inst x {reps} rep, tl={tl:.0f}s)...", file=sys.stderr, flush=True)
             recs[name] = backend.run_arm(
                 arm_name=name, components=components, enabled_ids=sp["enabled"],
                 instances=inst_list, time_limit=tl, repeats=reps,
                 settings_mode=mode, mode_overrides=sp["modes"],
             )
-            if stage_label:
-                ok_objs = [r.objective for r in recs[name] if r.objective is not None and math.isfinite(r.objective)]
-                print(f"[{stage_label}] ({idx}/{total_arms}) done arm={name}: {len(ok_objs)}/{len(recs[name])} valid objectives", file=sys.stderr, flush=True)
+            if label:
+                ok = sum(1 for r in recs[name] if r.objective is not None and math.isfinite(r.objective))
+                print(f"[{label}] ({idx}/{len(arm_names)}) done arm={name}: {ok}/{len(recs[name])} valid objectives", file=sys.stderr, flush=True)
         return recs
 
     def _summarize(recs_by_arm: dict[str, list[RunRecord]]) -> dict[str, Any]:
@@ -590,152 +598,137 @@ def run_live_two_stage(
         summaries = {a: _score_arm_records(rs, base_obj_mean, has_refs) for a, rs in recs_by_arm.items()}
         base_s = summaries["base"]
         total_gain = base_s["mean_gap_pct"] - summaries["all"]["mean_gap_pct"]
-        for a, s in summaries.items():
+        for s in summaries.values():
             deltas = [base_s["inst_means"][i] - s["inst_means"][i] for i in sorted(set(base_s["inst_means"]) & set(s["inst_means"]))]
             gain, ci_lo, ci_hi = paired_bootstrap_ci(deltas) if deltas else (0.0, 0.0, 0.0)
-            wtl = win_tie_loss(s["inst_means"], base_s["inst_means"], tol=1e-4, direction="minimize")
             s.update({
                 "gain_vs_base_pts": round(gain, 4),
                 "ci95_pts": [round(ci_lo, 4), round(ci_hi, 4)],
-                "wins_ties_losses": wtl,
+                "wins_ties_losses": win_tie_loss(s["inst_means"], base_s["inst_means"], tol=1e-4, direction="minimize"),
                 "pct_of_total_gain": round(100.0 * gain / total_gain, 2) if abs(total_gain) > 1e-6 else 0.0,
             })
         return summaries
 
-    def _best_arm_for_comp(cid: str, ref_summary: dict[str, Any]) -> str:
-        cands = comp_arms.get(cid, [cid])
-        if ref_summary:
-            cands = sorted(
-                cands,
-                key=lambda a: v if math.isfinite(v := float(ref_summary.get(a, {}).get("mean_gap_pct", float("inf")))) else float("inf"),
-            )
-        return cands[0]
+    def _register_combo(arm_list: list[str]) -> str:
+        cname = "+".join(arm_list)
+        if cname not in arm_specs:
+            enabled = set().union(*(arm_specs[a]["enabled"] for a in arm_list))
+            modes: dict[str, str] = {}
+            for a in arm_list:
+                modes.update(arm_specs[a]["modes"])
+            arm_specs[cname] = {"enabled": enabled, "modes": modes, "component": cname}
+        return cname
 
-    def _run_loo_screen(
-        target_cids: list[str],
-        inst_list: list[dict[str, Any]],
-        anchor_recs_map: dict[str, list[RunRecord]],
-    ) -> tuple[dict[str, Any], list[tuple[str, float]]]:
-        loo_names: list[str] = []
-        for cid in target_cids:
-            lname = f"loo_without_{cid}"
-            arm_specs[lname] = {"enabled": set(anchor_ids) - {cid}, "modes": {}, "component": cid}
-            loo_names.append(lname)
-        loo_recs = _run_suite(loo_names, inst_list, reps=1, stage_label="Stage1b-LOO")
-        combined = _summarize({**anchor_recs_map, **loo_recs})
-        anchor_gap = float(combined[anchor_name]["mean_gap_pct"])
-        loo_summary: dict[str, Any] = {}
-        ranked_losses: list[tuple[str, float]] = []
-        for cid, lname in zip(target_cids, loo_names):
-            entry = dict(combined[lname])
-            g = float(entry.get("mean_gap_pct", float("nan")))
-            loss = (g - anchor_gap) if (math.isfinite(g) and math.isfinite(anchor_gap)) else float("-inf")
-            entry["dropped_component"] = cid
-            entry["anchor"] = anchor_name
-            entry["loo_loss_pts"] = round(loss, 4) if math.isfinite(loss) else 0.0
-            loo_summary[lname] = entry
-            if math.isfinite(loss):
-                ranked_losses.append((cid, loss))
-        ranked_losses.sort(key=lambda kv: kv[1], reverse=True)
-        (output_dir / "stage1b_loo_summary.json").write_text(json.dumps(loo_summary, indent=2), encoding="utf-8")
-        return loo_summary, ranked_losses
+    def _best_variant(cid: str, ref_summary: dict[str, Any]) -> str:
+        return min(comp_arms[cid], key=lambda a: _safe_gap(ref_summary, a)) if ref_summary else comp_arms[cid][0]
 
     stage1_summary: dict[str, Any] = {}
-    stage1b_summary: dict[str, Any] = {}
+    greedy_path: list[dict[str, Any]] = []
     selected_top: list[str] = []
-    synergy_arms: list[str] = []
+    combo_arms: list[str] = []
 
     if use_stage1:
         s1_insts = _stratified_subset(instances, stage1_instances)
-        anchors = ["base", "all"] + (["all_general"] if rejected else [])
         if strategy == "drop_one":
-            anchor_recs = _run_suite(anchors, s1_insts, reps=1, stage_label="Stage1-Anchors")
-            stage1_summary = _summarize(anchor_recs)
-            (output_dir / "stage1_summary.json").write_text(json.dumps(stage1_summary, indent=2), encoding="utf-8")
-            stage1b_summary, ranked_losses = _run_loo_screen([c.id for c in included], s1_insts, anchor_recs)
-            selected_top = [_best_arm_for_comp(cid, {}) for cid, _ in ranked_losses[:top_k]]
+            anchor_recs = _run_suite(anchors, s1_insts, reps=1, label="Stage1-Anchors")
+            loo_names = []
+            for c in included:
+                lname = f"loo_without_{c.id}"
+                arm_specs[lname] = {"enabled": set(anchor_ids) - {c.id}, "modes": {}, "component": c.id}
+                loo_names.append(lname)
+            loo_recs = _run_suite(loo_names, s1_insts, reps=1, label="Stage1-LOO")
+            stage1_summary = _summarize({**anchor_recs, **loo_recs})
+            anchor_gap = _safe_gap(stage1_summary, anchor_name)
+            ranked = sorted(
+                ((c.id, _safe_gap(stage1_summary, f"loo_without_{c.id}") - anchor_gap) for c in included),
+                key=lambda kv: kv[1],
+                reverse=True,
+            )
+            selected_top = [_best_variant(cid, {}) for cid, _ in ranked[:top_k]]
+            if len(selected_top) >= 2:
+                combo_arms.append(_register_combo(selected_top[:2]))
         else:
-            s1_recs = _run_suite(list(arm_specs.keys()), s1_insts, reps=1, stage_label="Stage1")
+            s1_recs = _run_suite(list(arm_specs.keys()), s1_insts, reps=1, label="Stage1-R1")
             stage1_summary = _summarize(s1_recs)
-            (output_dir / "stage1_summary.json").write_text(json.dumps(stage1_summary, indent=2), encoding="utf-8")
-
-            # Promote top-K distinct components ranked by mean_gap_pct (NaN sorts last)
-            cand_arms = [a for a in arm_specs if a not in ("base", "all", "all_general")]
-            cand_arms.sort(key=lambda a: v if math.isfinite(v := float(stage1_summary[a]["mean_gap_pct"])) else float("inf"))
-            seen_comp: set[str] = set()
-            for a in cand_arms:
-                comp_id = arm_specs[a]["component"]
-                if comp_id not in seen_comp:
+            solo = sorted((a for a in arm_specs if a not in anchors), key=lambda a: _safe_gap(stage1_summary, a))
+            seen: set[str] = set()
+            for a in solo:
+                cid = arm_specs[a]["component"]
+                if cid not in seen:
                     selected_top.append(a)
-                    seen_comp.add(comp_id)
+                    seen.add(cid)
                 if len(selected_top) >= top_k:
                     break
 
-            # Hybrid Stage 1b: if top-1 recovered < 90% of anchor's gain, run LOO from anchor to catch synergies
-            if strategy == "hybrid" and selected_top and len(included) >= 2:
+            # Fawcett-Hoos greedy forward rounds (R2..max_rounds) with >=95% / <=1pp / <=0.5pp early-stop
+            if strategy == "greedy" and selected_top:
+                anchor_gap = _safe_gap(stage1_summary, anchor_name)
                 anchor_gain = float(stage1_summary[anchor_name].get("gain_vs_base_pts", 0.0))
-                top1_gain = float(stage1_summary[selected_top[0]].get("gain_vs_base_pts", 0.0))
-                if anchor_gain > 0.5 and top1_gain < 0.90 * anchor_gain:
-                    top1_cid = arm_specs[selected_top[0]]["component"]
-                    rem_cids = [c.id for c in included if c.id != top1_cid]
-                    anchor_recs = {k: s1_recs[k] for k in anchors}
-                    stage1b_summary, ranked_losses = _run_loo_screen(rem_cids, s1_insts, anchor_recs)
-                    for syn_cid, loss in ranked_losses[:2]:
-                        if loss > 0.5:
-                            syn_arm = _best_arm_for_comp(syn_cid, stage1_summary)
-                            synergy_arms.append(syn_arm)
+                cur_parts = [selected_top[0]]
+                cur_gap = _safe_gap(stage1_summary, cur_parts[0])
+                cur_gain = float(stage1_summary[cur_parts[0]].get("gain_vs_base_pts", 0.0))
+                greedy_path.append({
+                    "round": 1, "arm": cur_parts[0], "added_component": arm_specs[cur_parts[0]]["component"],
+                    "mean_gap_pct": round(cur_gap, 4), "delta_vs_prev_pp": round(cur_gain, 4),
+                    "pct_of_anchor_gain": round(100.0 * cur_gain / anchor_gain, 2) if anchor_gain > 1e-6 else 0.0,
+                })
+                anchor_recs = {k: s1_recs[k] for k in anchors}
+                for rnd in range(2, max_rounds + 1):
+                    if anchor_gain <= 0.5 or cur_gain >= 0.95 * anchor_gain or (cur_gap - anchor_gap) <= 1.0:
+                        break
+                    active_cids = set().union(*(arm_specs[p]["enabled"] for p in cur_parts))
+                    rem = [c.id for c in included if c.id not in active_cids]
+                    if not rem:
+                        break
+                    cand_names = [_register_combo(cur_parts + [_best_variant(cid, stage1_summary)]) for cid in rem]
+                    r_recs = _run_suite(cand_names, s1_insts, reps=1, label=f"Stage1-R{rnd}")
+                    r_sum = _summarize({**anchor_recs, **r_recs})
+                    best_arm = min(cand_names, key=lambda a: _safe_gap(r_sum, a))
+                    best_gap = _safe_gap(r_sum, best_arm)
+                    delta = cur_gap - best_gap
+                    if not math.isfinite(delta) or delta <= 0.5:
+                        break
+                    added_part = best_arm.rsplit("+", 1)[-1]
+                    cur_parts.append(added_part)
+                    cur_gap, cur_gain = best_gap, float(r_sum[best_arm].get("gain_vs_base_pts", 0.0))
+                    combo_arms.append(best_arm)
+                    greedy_path.append({
+                        "round": rnd, "arm": best_arm, "added_component": arm_specs[added_part]["component"],
+                        "mean_gap_pct": round(cur_gap, 4), "delta_vs_prev_pp": round(delta, 4),
+                        "pct_of_anchor_gain": round(100.0 * cur_gain / anchor_gain, 2) if anchor_gain > 1e-6 else 0.0,
+                    })
+                (output_dir / "greedy_path.json").write_text(json.dumps(greedy_path, indent=2), encoding="utf-8")
+            elif len(selected_top) >= 2:
+                combo_arms.append(_register_combo(selected_top[:2]))
 
+        (output_dir / "stage1_summary.json").write_text(json.dumps(stage1_summary, indent=2), encoding="utf-8")
         if stage1_only:
             return {
                 "used_stage1": True, "stage1_only": True, "strategy": strategy,
                 "has_all_general": bool(rejected), "stage1_summary": stage1_summary,
-                "stage1b_loo_summary": stage1b_summary, "selected_top": selected_top,
-                "synergy_arms": synergy_arms,
+                "greedy_path": greedy_path, "selected_top": selected_top,
             }
-        stage2_arms = ["base", "all"] + (["all_general"] if rejected else []) + selected_top
+        stage2_arms = anchors + selected_top + [c for c in combo_arms if c not in selected_top]
     else:
         stage2_arms = list(arm_specs.keys())
-
-    # Add top-2 combination arm + any LOO-discovered synergy combo with top-1
-    combo_name = None
-    combo_candidates = selected_top if use_stage1 else [a for a in stage2_arms if a not in ("base", "all", "all_general")]
-    combo_pairs: list[tuple[str, str]] = []
-    if len(combo_candidates) >= 2:
-        combo_pairs.append((combo_candidates[0], combo_candidates[1]))
-    if combo_candidates and synergy_arms:
-        for syn_arm in synergy_arms:
-            if syn_arm != combo_candidates[0] and (combo_candidates[0], syn_arm) not in combo_pairs:
-                combo_pairs.append((combo_candidates[0], syn_arm))
-
-    added_combos: list[str] = []
-    for a1, a2 in combo_pairs:
-        cname = f"{a1}+{a2}"
-        if cname not in arm_specs:
-            arm_specs[cname] = {
-                "enabled": arm_specs[a1]["enabled"] | arm_specs[a2]["enabled"],
-                "modes": {**arm_specs[a1]["modes"], **arm_specs[a2]["modes"]},
-                "component": cname,
-            }
-        if cname not in stage2_arms:
+        solo = [a for a in stage2_arms if a not in anchors]
+        if len(solo) >= 2:
+            cname = _register_combo(solo[:2])
             stage2_arms.append(cname)
-            added_combos.append(cname)
-    combo_name = added_combos[0] if added_combos else None
+            combo_arms.append(cname)
 
-    s2_recs = _run_suite(stage2_arms, instances, reps=repeats, stage_label="Stage2")
+    s2_recs = _run_suite(stage2_arms, instances, reps=repeats, label="Stage2")
     stage2_summary = _summarize(s2_recs)
     (output_dir / "stage2_summary.json").write_text(json.dumps(stage2_summary, indent=2), encoding="utf-8")
 
-    # Controls check (default settings mode)
     controls_summary: list[dict[str, Any]] = []
     if controls:
-        ctrl_arms = ["base", "all"] + added_combos[:2]
-        c_recs = _run_suite(ctrl_arms, controls, reps=1, mode="default", tl=control_time_limit)
-        for a, rs in c_recs.items():
-            for r in rs:
-                controls_summary.append({
-                    "arm": a, "instance": r.instance, "status": r.status,
-                    "objective": r.objective, "dual_bound": r.dual_bound, "solve_time": r.solve_time,
-                })
+        ctrl_arms = ["base", "all"] + combo_arms[-1:]
+        for a, rs in _run_suite(ctrl_arms, controls, reps=1, mode="default", tl=control_time_limit).items():
+            controls_summary.extend(
+                {"arm": a, "instance": r.instance, "status": r.status, "objective": r.objective, "dual_bound": r.dual_bound, "solve_time": r.solve_time}
+                for r in rs
+            )
         (output_dir / "controls_summary.json").write_text(json.dumps(controls_summary, indent=2), encoding="utf-8")
 
     meta = {
@@ -744,18 +737,11 @@ def run_live_two_stage(
         "has_all_general": bool(rejected),
         "scoring_mode": "gap_vs_reference" if has_refs else "gap_vs_base",
         "selected_top": selected_top,
-        "synergy_arms": synergy_arms,
-        "combo_arm": combo_name,
-        "combo_arms": added_combos,
+        "greedy_path": greedy_path,
+        "combo_arm": combo_arms[-1] if combo_arms else None,
+        "combo_arms": combo_arms,
         "arm_components": {a: sorted(sp["enabled"]) for a, sp in arm_specs.items()},
         "retired_gpus": sorted(getattr(backend, "retired_gpus", set())),
     }
     (output_dir / "execution_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-
-    return {
-        **meta,
-        "stage1_summary": stage1_summary,
-        "stage1b_loo_summary": stage1b_summary,
-        "stage2_summary": stage2_summary,
-        "controls_summary": controls_summary,
-    }
+    return {**meta, "stage1_summary": stage1_summary, "stage2_summary": stage2_summary, "controls_summary": controls_summary}
