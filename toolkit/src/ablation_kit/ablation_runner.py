@@ -5,6 +5,7 @@ with racing, leave-one-out inside top groups, combination confirmation, and cumu
 from __future__ import annotations
 
 import math
+import sys
 from collections import defaultdict
 from typing import Any
 
@@ -514,7 +515,7 @@ def run_live_two_stage(
     instances: list[dict[str, Any]],
     *,
     output_dir: Path,
-    time_limit: float = 180.0,
+    time_limit: float = 300.0,
     repeats: int = 2,
     stage1_instances: int = 5,
     top_k: int = 3,
@@ -553,15 +554,21 @@ def run_live_two_stage(
     total_full_solves = len(arm_specs) * len(instances) * repeats
     use_stage1 = (not no_stage1) and total_full_solves > 120 and len(instances) > stage1_instances and len(arm_specs) > 4
 
-    def _run_suite(arm_names: list[str], inst_list: list[dict[str, Any]], reps: int, mode: str = "claimed", tl: float = time_limit) -> dict[str, list[RunRecord]]:
+    def _run_suite(arm_names: list[str], inst_list: list[dict[str, Any]], reps: int, mode: str = "claimed", tl: float = time_limit, stage_label: str = "") -> dict[str, list[RunRecord]]:
         recs: dict[str, list[RunRecord]] = {}
-        for name in arm_names:
+        total_arms = len(arm_names)
+        for idx, name in enumerate(arm_names, 1):
             sp = arm_specs[name]
+            if stage_label:
+                print(f"[{stage_label}] ({idx}/{total_arms}) running arm={name} ({len(inst_list)} inst x {reps} rep, tl={tl:.0f}s)...", file=sys.stderr, flush=True)
             recs[name] = backend.run_arm(
                 arm_name=name, components=components, enabled_ids=sp["enabled"],
                 instances=inst_list, time_limit=tl, repeats=reps,
                 settings_mode=mode, mode_overrides=sp["modes"],
             )
+            if stage_label:
+                ok_objs = [r.objective for r in recs[name] if r.objective is not None and math.isfinite(r.objective)]
+                print(f"[{stage_label}] ({idx}/{total_arms}) done arm={name}: {len(ok_objs)}/{len(recs[name])} valid objectives", file=sys.stderr, flush=True)
         return recs
 
     def _summarize(recs_by_arm: dict[str, list[RunRecord]]) -> dict[str, Any]:
@@ -590,13 +597,13 @@ def run_live_two_stage(
 
     if use_stage1:
         s1_insts = _stratified_subset(instances, stage1_instances)
-        s1_recs = _run_suite(list(arm_specs.keys()), s1_insts, reps=1)
+        s1_recs = _run_suite(list(arm_specs.keys()), s1_insts, reps=1, stage_label="Stage1")
         stage1_summary = _summarize(s1_recs)
         (output_dir / "stage1_summary.json").write_text(json.dumps(stage1_summary, indent=2), encoding="utf-8")
 
-        # Promote top-K distinct components ranked by mean_gap_pct
+        # Promote top-K distinct components ranked by mean_gap_pct (NaN sorts last)
         cand_arms = [a for a in arm_specs if a not in ("base", "all", "all_general")]
-        cand_arms.sort(key=lambda a: stage1_summary[a]["mean_gap_pct"])
+        cand_arms.sort(key=lambda a: v if math.isfinite(v := float(stage1_summary[a]["mean_gap_pct"])) else float("inf"))
         seen_comp: set[str] = set()
         for a in cand_arms:
             comp_id = arm_specs[a]["component"]
@@ -628,7 +635,7 @@ def run_live_two_stage(
         }
         stage2_arms.append(combo_name)
 
-    s2_recs = _run_suite(stage2_arms, instances, reps=repeats)
+    s2_recs = _run_suite(stage2_arms, instances, reps=repeats, stage_label="Stage2")
     stage2_summary = _summarize(s2_recs)
     (output_dir / "stage2_summary.json").write_text(json.dumps(stage2_summary, indent=2), encoding="utf-8")
 

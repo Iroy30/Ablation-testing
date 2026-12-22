@@ -32,7 +32,7 @@ $ABLA_CMD init \
   [--cuopt-repo <path>] [--base-commit <sha>] \
   [--mode auto|static|live] [--instances <dir_or_list>] \
   [--references <csv_or_json>] [--controls <dir_or_list>] \
-  [--time-limit 180] [--repeats 2] [--autonomy pause_at_triage|unattended]
+  [--time-limit 300] [--repeats 2] [--autonomy pause_at_triage|unattended]
 ```
 
 *(For full external handoff bundles containing `results.json` + `SHA256SUMS`, you may also run `ablation-kit intake --handoff ...` and `evaluate-handoff` to independently verify claimed logs.)*

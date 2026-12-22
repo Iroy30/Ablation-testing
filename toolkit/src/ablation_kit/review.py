@@ -33,9 +33,10 @@ def _plot_barh_ranking(
     xlabel: str,
     title: str,
     out_path: Path,
+    bar_annotations: list[str] | None = None,
 ) -> str:
     plt = _mpl_plt()
-    fig, ax = plt.subplots(figsize=(10, max(4.0, 0.45 * len(labels) + 1.5)))
+    fig, ax = plt.subplots(figsize=(10.5, max(4.0, 0.48 * len(labels) + 1.6)))
     y = list(range(len(labels)))
     ax.barh(y, means, color=colors, edgecolor="#222222", linewidth=0.5)
     ax.set_yticks(y)
@@ -45,13 +46,17 @@ def _plot_barh_ranking(
     finite = [m for m in means if m == m and abs(m) != float("inf")]
     lo = min([0.0, base_val] + finite) if finite else 0.0
     hi = max([0.0, base_val] + finite) if finite else 1.0
-    pad = max(0.5, (hi - lo) * 0.18)
-    ax.set_xlim(lo - (pad if lo < 0 else 0.0), hi + pad)
+    span = max(1.0, hi - lo)
+    pad_l = span * 0.22 if lo < 0 else 0.0
+    pad_r = span * 0.28
+    ax.set_xlim(lo - pad_l, hi + pad_r)
     ax.set_xlabel(xlabel)
     ax.set_title(title)
+    offset = span * 0.015
     for idx, m in enumerate(means):
         if m == m:
-            ax.text(m + (0.12 if m >= 0 else -0.12), idx, f"{m:.2f}%", va="center", ha="left" if m >= 0 else "right", fontsize=8.5)
+            txt = bar_annotations[idx] if bar_annotations else f"{m:.2f}%"
+            ax.text(m + (offset if m >= 0 else -offset), idx, txt, va="center", ha="left" if m >= 0 else "right", fontsize=8.5)
     ax.legend(loc="lower right")
     ax.grid(axis="x", alpha=0.3)
     fig.tight_layout()
@@ -338,12 +343,9 @@ def _verdict_for_arm(arm: str, row: dict[str, Any], base_std: float, comp: Compo
     if arm in ("base", "all", "all_general"):
         return "BASELINE" if arm == "base" else "REFERENCE"
     if comp and comp.triage_status == "filter_rejected":
-        return "BUG"
-    flags = (comp.sources or {}).get("triage_flags", []) if comp else []
+        return "REJECTED"
     gain = float(row.get("gain_vs_base_pts", 0.0))
     noise = max(0.5, base_std * 1.5)
-    if comp and any(f in flags for f in ("user_override_risk", "bypass_risk")) and gain <= noise:
-        return "BUG"
     if "+" in arm:
         return "SYNERGY" if gain > noise else "DROP"
     ci_lo = float((row.get("ci95_pts") or [0.0, 0.0])[0])
@@ -385,7 +387,10 @@ def generate_live_report(
     arm_comps: dict[str, list[str]] = meta.get("arm_components", {})
 
     base_std = float(s2.get("base", {}).get("mean_repeat_std_pct", 0.0)) if s2 else 0.0
-    ordered = sorted(s2.keys(), key=lambda a: s2[a].get("mean_gap_pct", float("inf")))
+    ordered = sorted(
+        s2.keys(),
+        key=lambda a: v if (isinstance(v := s2[a].get("mean_gap_pct"), (int, float)) and v == v) else float("inf"),
+    )
     verdicts: dict[str, str] = {}
     winning_ids: set[str] = set()
     for arm in ordered:
@@ -405,15 +410,35 @@ def generate_live_report(
 
     plots: list[str] = []
     if ordered:
-        vcolor = {"MERGE": "#2ca02c", "SYNERGY": "#17becf", "REFERENCE": "#1f77b4", "BASELINE": "#7f7f7f", "HARMFUL": "#d62728", "BUG": "#9467bd", "DROP": "#bcbd22"}
+        vcolor = {
+            "MERGE": "#2ca02c", "SYNERGY": "#17becf", "REFERENCE": "#1f77b4",
+            "BASELINE": "#7f7f7f", "HARMFUL": "#d62728", "REJECTED": "#9467bd", "DROP": "#bcbd22",
+        }
+        scoring = meta.get("scoring_mode", "gap_vs_base")
+        if scoring == "gap_vs_reference":
+            bar_vals = [float(s2[a]["mean_gap_pct"]) for a in ordered]
+            bar_ann = [
+                f"{float(s2[a]['mean_gap_pct']):.2f}%"
+                if a == "base"
+                else f"{float(s2[a]['mean_gap_pct']):.2f}% ({float(s2[a].get('gain_vs_base_pts', 0.0)):+.2f}pp)"
+                for a in ordered
+            ]
+            base_anchor = float(s2.get("base", {}).get("mean_gap_pct", 0.0))
+            xlabel = "Mean Primal Gap to Reference (%) — lower / shorter is better"
+        else:
+            bar_vals = [float(s2[a].get("gain_vs_base_pts", 0.0)) for a in ordered]
+            bar_ann = [f"{v:+.2f}%" for v in bar_vals]
+            base_anchor = 0.0
+            xlabel = "Improvement vs Base (% objective reduction) — higher / right is better"
         plots.append(_plot_barh_ranking(
             [f"{a} [{verdicts[a]}]" for a in ordered],
-            [float(s2[a]["mean_gap_pct"]) for a in ordered],
+            bar_vals,
             [vcolor.get(verdicts[a], "#888888") for a in ordered],
-            float(s2.get("base", {}).get("mean_gap_pct", 0.0)),
-            f"Mean Gap ({meta.get('scoring_mode', 'gap_vs_base')}, %) — lower is better",
+            base_anchor,
+            xlabel,
             "Ablation Component Ranking (Stage 2)",
             plots_dir / "component_ranking.png",
+            bar_annotations=bar_ann,
         ))
         base_insts = s2.get("base", {}).get("inst_means", {})
         insts, heat_arms = sorted(base_insts.keys()), [a for a in ordered if a != "base"]
@@ -421,7 +446,7 @@ def generate_live_report(
             plt = _mpl_plt()
             mat = np.array([[base_insts[i] - s2[a].get("inst_means", {}).get(i, base_insts[i]) for i in insts] for a in heat_arms], dtype=float)
             vmax = max(1.0, float(np.nanmax(np.abs(mat))))
-            fig, ax = plt.subplots(figsize=(max(7.0, 0.7 * len(insts) + 2.5), max(3.5, 0.45 * len(heat_arms) + 1.5)))
+            fig, ax = plt.subplots(figsize=(max(7.5, 0.75 * len(insts) + 2.5), max(3.5, 0.48 * len(heat_arms) + 1.6)))
             im = ax.imshow(mat, cmap="RdYlGn", vmin=-vmax, vmax=vmax, aspect="auto")
             ax.set_xticks(range(len(insts)))
             ax.set_xticklabels(insts, rotation=30, ha="right", fontsize=8.5)
@@ -429,9 +454,16 @@ def generate_live_report(
             ax.set_yticklabels(heat_arms, fontsize=8.5)
             for r in range(len(heat_arms)):
                 for c in range(len(insts)):
-                    ax.text(c, r, f"{mat[r, c]:+.1f}", ha="center", va="center", fontsize=7.5, color="#111111")
-            fig.colorbar(im, ax=ax, label="Gain vs base (pp, + = better)")
-            ax.set_title("Per-Instance Gain vs Base (Stage 2)")
+                    val = mat[r, c]
+                    txt_color = "#ffffff" if abs(val) > 0.65 * vmax else "#111111"
+                    ax.text(c, r, f"{val:+.1f}", ha="center", va="center", fontsize=7.5, color=txt_color, fontweight="bold" if abs(val) > 0.65 * vmax else "normal")
+            cbar_lbl = (
+                "Improvement vs base (% pts closer to ref, + = better)"
+                if scoring == "gap_vs_reference"
+                else "Improvement vs base (% objective reduction, + = better)"
+            )
+            fig.colorbar(im, ax=ax, label=cbar_lbl)
+            ax.set_title("Per-Instance Improvement vs Base (green = better, red = worse)")
             fig.tight_layout()
             p2 = plots_dir / "instance_heatmap.png"
             fig.savefig(p2, dpi=150)

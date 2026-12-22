@@ -425,7 +425,7 @@ def init_run_spec(
     instances_source: str | Path | None = None,
     references_path: Path | None = None,
     controls_source: str | Path | None = None,
-    time_limit_seconds: int = 180,
+    time_limit_seconds: int = 300,
     repeats: int = 2,
     metric: str | None = None,
     solver_flags: list[str] | None = None,

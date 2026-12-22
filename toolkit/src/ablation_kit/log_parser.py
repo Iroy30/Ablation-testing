@@ -19,6 +19,10 @@ RE_BEST = re.compile(
     rf"Best objective\s+({_NUM_OR_INF}),\s+best bound\s+({_NUM_OR_INF}),\s+gap\s+({_NUM_OR_INF})%",
     re.IGNORECASE,
 )
+RE_LP_STATUS = re.compile(
+    rf"Status:\s+\S+\s+Objective:\s+({_NUM_OR_INF})(?:.*?Time:\s+([0-9.]+)s)?",
+    re.IGNORECASE,
+)
 RE_CUTPASS = re.compile(
     r"CutPass\s+(\d+):.*added\s+(\d+)\s+\(([^)]+)\).*obj\s+([+-]?[0-9.eE+-]+)"
 )
@@ -166,6 +170,17 @@ def parse_solver_log(log_path: Path) -> dict[str, Any]:
                 diag["logged_best_bound"] = bnd_v
             if math.isfinite(gap_v):
                 diag["logged_gap_pct"] = gap_v
+            continue
+
+        m = RE_LP_STATUS.search(line)
+        if m:
+            obj_v = float(m.group(1))
+            if math.isfinite(obj_v):
+                diag["logged_best_objective"] = obj_v
+                diag["logged_best_bound"] = obj_v
+                diag["logged_gap_pct"] = 0.0
+            if m.group(2) and diag["logged_solve_seconds"] is None:
+                diag["logged_solve_seconds"] = float(m.group(2))
             continue
 
     if diag["logged_best_objective"] is None and last_logged_obj is not None:

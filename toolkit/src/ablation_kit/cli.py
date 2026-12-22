@@ -213,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--instances", default=None)
     p_init.add_argument("--references", default=None)
     p_init.add_argument("--controls", default=None)
-    p_init.add_argument("--time-limit", type=int, default=180)
+    p_init.add_argument("--time-limit", type=int, default=300)
     p_init.add_argument("--repeats", type=int, default=2)
     p_init.add_argument("--metric", default=None)
     p_init.add_argument("--solver-flag", action="append", default=[])
@@ -360,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         res = run_live_two_stage(
             comps, backend, insts, output_dir=work / "results",
-            time_limit=float(rcfg.get("time_limit_seconds", 180)),
+            time_limit=float(rcfg.get("time_limit_seconds", 300)),
             repeats=int(rcfg.get("repeats", 2)),
             stage1_instances=args.stage1_instances,
             top_k=args.top_k,
