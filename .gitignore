@@ -21,5 +21,6 @@ OpenAI Heuristic.pdf
 OpenAI Heuristic.txt
 
 # Editor / agent scratch
-.claude/
+.claude/*
+!.claude/skills
 .DS_Store

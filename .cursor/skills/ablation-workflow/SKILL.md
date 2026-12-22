@@ -63,4 +63,4 @@ Read and follow **one sub-skill at a time** in order. Do not skip exit gates.
 2. **100% disjoint patch coverage.** Every `+` and `-` line in `code/patch.diff` maps to exactly one component.
 3. **One toggle build, zero rebuilds between arms.** Switch components strictly via `CUOPT_ABL_*` env vars.
 4. **Hardware hygiene.** Exclusive GPUs only (never run on GPUs with foreign PIDs; retire any GPU that becomes shared mid-run) with disjoint `taskset` CPU slices.
-5. **Never drop code silently.** Report evidence, verdicts (`MERGE`/`SYNERGY`/`DROP`/`HARMFUL`/`BUG`), and code owners; let owners approve merges.
+5. **Never drop code silently.** Report evidence, verdicts (`MERGE`/`SYNERGY`/`DROP`/`HARMFUL`/`REJECTED`), and code owners; let owners approve merges.
